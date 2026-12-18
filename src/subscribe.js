@@ -34,11 +34,30 @@ const DAILY_CONFIRM_CAP = 30;
 const PER_IP_DAILY = 3;
 const MIN_FORM_MS = 3000;
 const TOKEN_TTL_DAYS = 7;
-const ALLOWED_HOSTS = ["groupie.carlosfandango.net", "groupie.fun", "www.groupie.fun"];
+const ALLOWED_HOSTS = [
+  "groupie.carlosfandango.net", "groupie.fun", "www.groupie.fun",
+  "whenly.carlosfandango.net", "football.carlosfandango.net",
+  "pubquizdaily.com", "www.pubquizdaily.com",
+  "whatword.carlosfandango.net",
+];
+
+// 18 Dec 2026: every game's signup form now posts here (cross-origin), so
+// they all share the bot checks and the daily cap. `site` brands the email.
+const SITES = {
+  groupie: { name: "Groupie", url: "https://groupie.carlosfandango.net/" },
+  whenly: { name: "Whenly", url: "https://whenly.carlosfandango.net/" },
+  pubquizdaily: { name: "Pub Quiz Daily", url: "https://pubquizdaily.com/" },
+  whatword: { name: "What Word", url: "https://whatword.carlosfandango.net/" },
+};
+const siteFor = (key) => SITES[key] || SITES.groupie;
+const siteKey = (key) => (SITES[key] ? key : "groupie");
 
 const EMAIL_RE = /^[^\s@<>()",;:]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 export async function handleSubscribe(request, env) {
+  const cors = corsHeaders(request);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const json = (obj, status = 200) => jsonResponse(obj, status, cors);
   if (request.method !== "POST") return json({ error: "POST only" }, 405);
 
   if (!env.RESEND_API_KEY || !env.RESEND_SEGMENT_ID) {
@@ -103,8 +122,9 @@ export async function handleSubscribe(request, env) {
     .run();
 
   const origin = new URL(request.url).origin;
+  const site = siteKey(body.site);
   try {
-    await sendConfirm(env.RESEND_API_KEY, cleanEmail, `${origin}/api/confirm?t=${token}`);
+    await sendConfirm(env.RESEND_API_KEY, cleanEmail, `${origin}/api/confirm?t=${token}&s=${site}`, siteFor(site));
   } catch (err) {
     console.error("Confirm email failed:", err);
     await env.DB.prepare("DELETE FROM signup_pending WHERE token = ?").bind(token).run();
@@ -118,13 +138,16 @@ export async function handleConfirm(request, env, url) {
 
   if (request.method === "GET") {
     const token = url.searchParams.get("t") || "";
+    const site = siteKey(url.searchParams.get("s"));
     const row = await findToken(env, token);
-    if (!row) return page("That link has expired", `<p>Sign up again on the game page and we'll send a fresh one.</p>`);
+    if (!row) return page(siteFor(site), "That link has expired", `<p>Sign up again on the game page and we'll send a fresh one.</p>`);
     return page(
+      siteFor(site),
       "One tap to finish",
       `<p>Confirm that <strong>${escapeHtml(row.email)}</strong> should get the Friday games email.</p>
        <form method="POST" action="/api/confirm">
          <input type="hidden" name="t" value="${escapeHtml(token)}" />
+         <input type="hidden" name="s" value="${site}" />
          <button type="submit">Yes, sign me up</button>
        </form>`
     );
@@ -134,22 +157,24 @@ export async function handleConfirm(request, env, url) {
 
   const form = await request.formData().catch(() => null);
   const token = form ? String(form.get("t") || "") : "";
+  const site = siteFor(siteKey(form ? String(form.get("s") || "") : ""));
   const row = await findToken(env, token);
-  if (!row) return page("That link has expired", `<p>Sign up again on the game page and we'll send a fresh one.</p>`);
+  if (!row) return page(site, "That link has expired", `<p>Sign up again on the game page and we'll send a fresh one.</p>`);
 
   try {
     await addContact(env, row.email);
   } catch (err) {
     console.error("Confirm failed:", err);
-    return page("Something went wrong", `<p>Please try the link again in a minute.</p>`);
+    return page(site, "Something went wrong", `<p>Please try the link again in a minute.</p>`);
   }
 
   await env.DB.prepare("DELETE FROM signup_pending WHERE email = ?").bind(row.email).run();
 
   return page(
-    "Player ready.",
-    `<p>You're on the list. One games email every Friday: the week's best grids from Groupie, plus the pub quiz, Whenly and What Word.</p>
-     <p><a class="btn" href="/">Play today's grid &rarr;</a></p>`
+    site,
+    "You're on the list.",
+    `<p>One free games email every Friday: the best of Groupie, Whenly, What Word and the pub quiz.</p>
+     <p><a class="btn" href="${site.url}">Play today's ${escapeHtml(site.name)} &rarr;</a></p>`
   );
 }
 
@@ -177,6 +202,23 @@ async function addContact(env, email) {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
+
+function corsHeaders(request) {
+  const origin = request.headers.get("Origin");
+  let ok = false;
+  try {
+    ok = !!origin && ALLOWED_HOSTS.includes(new URL(origin).hostname);
+  } catch {}
+  return ok
+    ? {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Max-Age": "86400",
+        Vary: "Origin",
+      }
+    : { Vary: "Origin" };
+}
 
 function fromOurPage(request) {
   const src = request.headers.get("Origin") || request.headers.get("Referer");
@@ -234,42 +276,40 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-async function sendConfirm(apiKey, email, link) {
+async function sendConfirm(apiKey, email, link, site) {
+  const name = escapeHtml(site.name);
   const html = `
 <!DOCTYPE html>
 <html>
 <head><meta charset="UTF-8"></head>
-<body style="background:#020308;font-family:'Courier New',Courier,monospace;margin:0;padding:40px 24px;color:#d8f7ff;">
-  <div style="max-width:520px;margin:0 auto;border:2px solid #00f0ff;padding:28px 24px;">
-    <div style="text-align:center;border-bottom:1px solid #0a4a55;padding-bottom:16px;margin-bottom:24px;">
-      <div style="font-size:26px;font-weight:bold;letter-spacing:0.14em;color:#00f0ff;">GROUPIE</div>
-      <div style="font-size:12px;letter-spacing:0.18em;text-transform:uppercase;color:#ff2bd6;margin-top:6px;">your daily four play</div>
-    </div>
-    <p style="font-size:14px;line-height:1.7;margin:0 0 14px;color:#9fc3d0;">
+<body style="background:#f5f3ef;font-family:Georgia,serif;margin:0;padding:40px 24px;color:#1f2937;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e0ddd8;border-radius:12px;padding:28px 26px;">
+    <div style="font-size:22px;font-weight:bold;margin-bottom:18px;">${name}</div>
+    <p style="font-size:15px;line-height:1.65;margin:0 0 14px;color:#4a4a4a;">
       Someone, hopefully you, asked for the free Friday games email at this address.
       Tap below to confirm.
     </p>
-    <div style="text-align:center;margin:22px 0;">
+    <div style="text-align:center;margin:24px 0;">
       <a href="${link}"
-         style="display:inline-block;border:2px solid #ffe14d;color:#ffe14d;text-decoration:none;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;padding:12px 26px;font-weight:bold;">
-        Confirm my signup &rarr;
+         style="display:inline-block;background:#1f2937;color:#ffffff;text-decoration:none;font-family:system-ui,sans-serif;font-size:14px;font-weight:bold;padding:12px 26px;border-radius:8px;">
+        Confirm my signup
       </a>
     </div>
-    <p style="font-size:12px;line-height:1.6;margin:0;color:#6e93a3;">
+    <p style="font-size:13px;line-height:1.6;margin:0;color:#6b6b6b;">
       If this wasn't you, ignore this email. You won't hear from us again.
     </p>
   </div>
 </body>
 </html>`;
-  const text = `GROUPIE\n\nSomeone, hopefully you, asked for the free Friday games email at this address.\n\nConfirm here: ${link}\n\nIf this wasn't you, ignore this email. You won't hear from us again.`;
+  const text = `${site.name}\n\nSomeone, hopefully you, asked for the free Friday games email at this address.\n\nConfirm here: ${link}\n\nIf this wasn't you, ignore this email. You won't hear from us again.`;
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      from: "Groupie <hello@pubquizdaily.com>",
+      from: `${site.name} <hello@pubquizdaily.com>`,
       to: [email],
-      subject: "Confirm your Groupie signup",
+      subject: `Confirm your ${site.name} signup`,
       html,
       text,
     }),
@@ -277,29 +317,27 @@ async function sendConfirm(apiKey, email, link) {
   if (!res.ok) throw new Error(`Resend confirm send failed: ${await res.text()}`);
 }
 
-function page(title, inner) {
+function page(site, title, inner) {
   const html = `<!DOCTYPE html>
 <html lang="en-GB">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
-<title>${escapeHtml(title)} · Groupie</title>
+<title>${escapeHtml(title)} · ${escapeHtml(site.name)}</title>
 <style>
-  body { background:#020308; color:#d8f7ff; font-family:'Courier New',Courier,monospace; margin:0; padding:48px 20px; }
-  .card { max-width:480px; margin:0 auto; border:2px solid #00f0ff; padding:28px 24px; text-align:center; }
-  .logo { font-size:26px; font-weight:bold; letter-spacing:0.14em; color:#00f0ff; }
-  .sub { font-size:12px; letter-spacing:0.18em; text-transform:uppercase; color:#ff2bd6; margin:6px 0 22px; }
-  h1 { font-size:20px; color:#46ff5e; margin:0 0 12px; }
-  p { color:#9fc3d0; line-height:1.7; font-size:15px; }
-  button, .btn { display:inline-block; background:none; border:2px solid #ffe14d; color:#ffe14d; font:inherit; font-size:13px;
-    font-weight:bold; letter-spacing:0.14em; text-transform:uppercase; padding:12px 26px; cursor:pointer; text-decoration:none; }
+  body { background:#f5f3ef; color:#1f2937; font-family:Georgia,serif; margin:0; padding:48px 20px; }
+  .card { max-width:460px; margin:0 auto; background:#fff; border:1px solid #e0ddd8; border-radius:12px; padding:28px 24px; text-align:center; }
+  .logo { font-size:22px; font-weight:bold; margin-bottom:18px; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  p { color:#4a4a4a; line-height:1.65; font-size:16px; }
+  button, .btn { display:inline-block; background:#1f2937; color:#fff; border:0; border-radius:8px; font:bold 15px system-ui,sans-serif;
+    padding:13px 26px; cursor:pointer; text-decoration:none; }
 </style>
 </head>
 <body>
   <div class="card">
-    <div class="logo">GROUPIE</div>
-    <div class="sub">your daily four play</div>
+    <div class="logo">${escapeHtml(site.name)}</div>
     <h1>${escapeHtml(title)}</h1>
     ${inner}
   </div>
@@ -310,9 +348,9 @@ function page(title, inner) {
   });
 }
 
-function json(obj, status = 200) {
+function jsonResponse(obj, status = 200, extra = {}) {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra },
   });
 }
