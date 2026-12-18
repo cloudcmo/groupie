@@ -36,7 +36,7 @@ const MIN_FORM_MS = 1500;
 const TOKEN_TTL_DAYS = 7;
 const ALLOWED_HOSTS = [
   "groupie.carlosfandango.net", "groupie.fun", "www.groupie.fun",
-  "whenly.carlosfandango.net", "football.carlosfandango.net",
+  "whenly.carlosfandango.net", "football.carlosfandango.net", "whenly.co.uk", "www.whenly.co.uk",
   "pubquizdaily.com", "www.pubquizdaily.com",
   "whatword.carlosfandango.net",
 ];
