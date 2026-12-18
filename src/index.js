@@ -3,7 +3,7 @@
 // this Worker only sees /api/* (and anything assets don't match).
 
 import { validateDay } from "./generate.js";
-import { handleSubscribe } from "./subscribe.js";
+import { handleSubscribe, handleConfirm } from "./subscribe.js";
 
 import { MOVE, movedResponse } from "./moved.js";
 import { serveCheers, attachCheers, cheersReceived, cheersNews, guffbotSalute } from "./cheers.js";
@@ -42,6 +42,7 @@ export default {
       if (path.startsWith("/api/wf/")) return await serveFootball(url, request, env, path, { json: docketJson, validId: validDocketId, today: todayISO(), addDays, cors: DOCKET_CORS });
       if (path === "/api/generate") return await serveGenerate(request, env);
       if (path === "/api/subscribe") return await handleSubscribe(request, env);
+      if (path === "/api/confirm") return await handleConfirm(request, env, url);
       // SEO files are generated here (not static) so they always reflect the
       // current host and the full list of published grids.
       if (path === "/robots.txt") return serveRobots(url);

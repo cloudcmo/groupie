@@ -797,6 +797,7 @@
         <p>The week's best grids, every Friday.</p>
         <form id="subscribe-form">
           <input type="email" name="email" placeholder="your@email.com" required autocomplete="email" />
+          <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
           <button class="go" type="submit" aria-label="Sign up">→</button>
         </form>
         <div class="msg" id="subscribe-msg"></div>
@@ -807,6 +808,7 @@
   function wireSubscribeForm() {
     const form = document.getElementById("subscribe-form");
     if (!form) return;
+    const shownAt = Date.now(); // bots submit instantly; people take a few seconds
     // The arrow only appears once there's something to send.
     form.email.addEventListener("input", () => {
       form.classList.toggle("filled", form.email.value.trim().length > 0);
@@ -820,12 +822,14 @@
         const res = await fetch("/api/subscribe", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email }),
+          body: JSON.stringify({ email, website: form.website.value, t: Date.now() - shownAt }),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
           form.classList.add("hidden");
-          msg.textContent = "You're on the list. See you Friday.";
+          msg.textContent = data.already
+            ? "You're already on the list. See you Friday."
+            : "Nearly there. Check your inbox and tap the link to confirm.";
         } else {
           msg.textContent = data.error || "That didn't work — try again?";
         }
