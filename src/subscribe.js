@@ -21,7 +21,7 @@
 // Bot checks on POST /api/subscribe, all of which fail silently (the bot is
 // told "success" so it learns nothing):
 //   - honeypot field `website` must be empty (hidden from people)
-//   - form must have been on screen for at least 3 seconds (`t`)
+//   - form must have been on screen for at least 1.5 seconds (`t`)
 //   - the request must come from one of our own pages (Origin header)
 //   - at most 3 signups per IP per day, one confirm email per address per day
 //   - at most DAILY_CONFIRM_CAP confirm emails a day in total, so a flood can
@@ -32,7 +32,7 @@
 
 const DAILY_CONFIRM_CAP = 30;
 const PER_IP_DAILY = 3;
-const MIN_FORM_MS = 3000;
+const MIN_FORM_MS = 1500;
 const TOKEN_TTL_DAYS = 7;
 const ALLOWED_HOSTS = [
   "groupie.carlosfandango.net", "groupie.fun", "www.groupie.fun",
@@ -203,11 +203,17 @@ async function addContact(env, email) {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+// Netlify branch deploys (staging--pubquizdaily.netlify.app etc.) too, so
+// the Whenly and Pub Quiz Daily staging sites can be tested.
+function allowedHost(host) {
+  return ALLOWED_HOSTS.includes(host) || /^[a-z0-9-]+--(whenly|pubquizdaily)[a-z0-9-]*\.netlify\.app$/.test(host);
+}
+
 function corsHeaders(request) {
   const origin = request.headers.get("Origin");
   let ok = false;
   try {
-    ok = !!origin && ALLOWED_HOSTS.includes(new URL(origin).hostname);
+    ok = !!origin && allowedHost(new URL(origin).hostname);
   } catch {}
   return ok
     ? {
@@ -225,7 +231,7 @@ function fromOurPage(request) {
   if (!src) return false;
   try {
     const host = new URL(src).hostname;
-    return ALLOWED_HOSTS.includes(host) || host === new URL(request.url).hostname;
+    return allowedHost(host) || host === new URL(request.url).hostname;
   } catch {
     return false;
   }
